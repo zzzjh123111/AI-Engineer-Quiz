@@ -245,8 +245,8 @@ async function openAsset(uuid) {
 
     ${canEdit ? `<div class="detail-section"><h4>Edit metadata</h4>
       <div class="edit-grid">
-        <label>Title<input id="e-title" value="${esc(a.title)}"></label>
-        <label>Description<textarea id="e-description" rows="2">${esc(a.description)}</textarea></label>
+        <label>Title<textarea id="e-title" rows="1"></textarea></label>
+        <label>Description<textarea id="e-description" rows="2"></textarea></label>
         <label>Alt text (accessibility)<input id="e-alt_text" value="${esc(a.alt_text)}"></label>
         <label>Creator<input id="e-dc_creator" value="${esc(a.dc_creator)}"></label>
         <label>Rights / license<input id="e-rights_statement" value="${esc(a.rights_statement)}"></label>
@@ -277,9 +277,18 @@ async function openAsset(uuid) {
   // wire detail actions
   $$("#drawer-body .similar-strip img").forEach(img => img.addEventListener("click", () => openAsset(img.dataset.uuid)));
   if (canEdit) {
+    $("#e-title").value = a.title ?? "";
+    $("#e-description").value = a.description ?? "";
+    const fields = ["title", "description", "alt_text", "dc_creator", "rights_statement", "retention_until"];
+    // Compare displayed values so untouched line endings and date precision stay intact.
+    const initial = Object.fromEntries(fields.map(field => [field, $("#e-" + field).value]));
     $("#d-save")?.addEventListener("click", async () => {
       const body = {};
-      ["title","description","alt_text","dc_creator","rights_statement","retention_until"].forEach(f => { const el = $("#e-"+f); if (el) body[f] = el.value; });
+      for (const field of fields) {
+        const value = $("#e-" + field).value;
+        if (value !== initial[field]) body[field] = value;
+      }
+      if (!Object.keys(body).length) { toast("No changes to save"); return; }
       await api("/api/assets/"+uuid, { method: "PATCH", json: body });
       toast("Saved"); openAsset(uuid); loadLibrary();
     });
@@ -290,7 +299,8 @@ async function openAsset(uuid) {
       }
     });
     $$("#tag-row .rm").forEach(rm => rm.addEventListener("click", async () => {
-      await api("/api/assets/"+uuid+"/tags/"+encodeURIComponent(rm.dataset.tag), { method: "DELETE" });
+      const params = new URLSearchParams({ name: rm.dataset.tag });
+      await api("/api/assets/" + uuid + "/tags?" + params, { method: "DELETE" });
       openAsset(uuid); loadLibrary(); loadFilterOptions();
     }));
     $("#d-share")?.addEventListener("click", async () => {

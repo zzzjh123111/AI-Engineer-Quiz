@@ -187,6 +187,23 @@ def test_export_requires_login(client):
     assert client.get(EXPORT).status_code == 401
 
 
+def test_remove_literal_tags_without_changing_asset(client):
+    uuid = "early"
+    tags_url = f"{LIST}/{uuid}/tags"
+    names = [".", "..", "folders/../港口"]
+    for name in names:
+        client.post(tags_url, json={"name": name}).raise_for_status()
+    expected = {"approved", "campaign", *names}
+    for name in names:
+        assert ids(page(client, include_tag=name)["items"]) == [uuid]
+        client.delete(tags_url, params={"name": name}).raise_for_status()
+        expected.remove(name)
+        detail = client.get(f"{LIST}/{uuid}").json()
+        assert detail["asset"]["status"] == "active"
+        assert {tag["name"] for tag in detail["tags"]} == expected
+        assert export(client, include_tag=name) == []
+
+
 def test_export_exceeds_maximum_list_page(client):
     from keepstack.db import get_conn
 
