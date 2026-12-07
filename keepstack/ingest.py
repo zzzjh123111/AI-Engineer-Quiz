@@ -34,7 +34,12 @@ def _set_tags(conn, asset_id: int, tags: list[tuple[str, float]], source: str) -
 
 def reindex_fts(asset_id: int) -> None:
     """Rebuild the FTS row for an asset from its current state."""
-    conn = get_conn()
+    with transaction() as conn:
+        write_fts(conn, asset_id)
+
+
+def write_fts(conn, asset_id: int) -> None:
+    """Replace an asset's search document inside the caller's transaction."""
     a = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
     if not a:
         return
@@ -61,7 +66,6 @@ def reindex_fts(asset_id: int) -> None:
             a["filename"] or "", " ".join(tags), meta_text, " ".join(custom),
         ),
     )
-    conn.commit()
 
 
 def reindex_embedding(asset_id: int) -> None:
