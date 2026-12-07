@@ -90,7 +90,14 @@ def run_seed() -> None:
             data = _make_image(i + variant, label)
             asset = ingest.ingest_stream(io.BytesIO(data), f"{label.lower().replace(' ', '_')}_{variant+1}.jpg",
                                          user=admin, run_ai=True, title=label if variant == 0 else f"{label} (alt)")
-            for t in tags:
+            sample_tags = list(tags)
+            if label == "Coastal survey photo":
+                conn.execute("UPDATE assets SET description = ? WHERE id = ?",
+                             ("Harbor survey, 港口现场记录", asset["id"]))
+                sample_tags.extend(["approved", "campaign"])
+                if variant == 1:
+                    sample_tags.append("internal")
+            for t in sample_tags:
                 conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", (t,))
                 tid = conn.execute("SELECT id FROM tags WHERE name=?", (t,)).fetchone()["id"]
                 conn.execute("INSERT OR IGNORE INTO asset_tags (asset_id, tag_id, source) VALUES (?,?, 'manual')",
