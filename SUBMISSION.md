@@ -1,0 +1,39 @@
+# 素材检索与 CSV 导出
+
+## 本地运行
+
+在仓库根目录使用 Python 3.10+。以下命令适用于 Windows PowerShell。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -e '.[dev]'
+$env:KEEPSTACK_AI_ENABLED = 'false'
+$env:KEEPSTACK_OCR_ENABLED = 'false'
+.\.venv\Scripts\python -m keepstack seed
+.\.venv\Scripts\python -m keepstack
+```
+
+在新的数据目录执行一次 seed，会生成 24 个素材和 3 个集合。默认目录为 `data/`，也可以在运行 seed 和服务前设置 `KEEPSTACK_DATA_DIR`。Linux 和 macOS 可将命令中的解释器换为 `.venv/bin/python`，并用 `export` 设置环境变量。
+
+## 复现业务场景
+
+1. 在 <http://localhost:8000> 用演示账号 `admin` / `admin` 登录。在 Library 点击 Next 到第二页，点击 **Export all matches (CSV)**。页面每页显示 12 条，下载文件应包含 24 条素材。
+2. 搜索 `harbor`，选择集合 **Environment & Survey**、类型 **Image**。在 **Include all tags** 中分别输入 `approved` 和 `campaign`，每次按 Enter，再在 **Exclude any tags** 中添加 `internal`。选择 **Created · oldest first**。匹配总数应为 1，标题为 **Coastal survey photo**。移除排除标签后，另一条内部素材也应出现。
+3. 保留排除条件并导出。CSV 应有表头和 1 条记录，描述包含“港口现场记录”。打开该素材，将描述改为 `Freshly edited jetty` 并保存，当前结果变为 0。此时导出仅有表头。将关键词换为 `jetty` 即可找到修改后的记录。
+
+## 自动化验证
+
+```powershell
+.\.venv\Scripts\python -m pytest -q
+```
+
+`tests/test_search_export.py` 逐例在临时 SQLite 库生成数据，包含日期并列的匹配素材及只差一个条件的反例。测试通过登录后的 HTTP 接口比对两种排序下每一页的 UUID 与 CSV 顺序，并验证标签冲突、特殊字符、非法分页、未登录下载、标题描述和标签编辑，以及 205 条匹配记录的全量导出。
+
+本地 Python 3.10 全套测试实测 37 项通过、2 项跳过。跳过的是依赖本地视觉模型和 Tesseract 的原项目测试。另用 Edge 在新 seed 库上实际登录、翻到第 2 页并下载 24 条记录，验证上述组合得到 1 条记录，编辑后导出仅表头，再按新词查询并下载成功。
+
+## 实现取舍与限制
+
+- 列表、总数和 CSV 共用参数解析和参数化的 SQLite 匹配条件。关键词继续使用原 FTS5 索引及前缀分词逻辑，全空白不限制关键词，只有标点时返回空结果。时间相同时以素材主键按相同方向排序。分页用 limit/offset，跨请求的数据变更可能改变页边界。
+- 标题、描述和标签的写入与 FTS 更新在同一事务中完成。页面条件改变时回到第一页，并取消旧请求。页面保留原生 JavaScript 和已有登录机制。
+- CSV 使用 UTF-8 BOM，使用标准库处理逗号、引号和换行。`tags` 单元格是按名称排序的 JSON 字符串数组，无标签为 `[]`。读取时先解析 CSV，再解析该列的 JSON。
+- 导出同步生成到内存。导出大小随匹配记录数增长。实现复用现有依赖，当前验证范围是关键词搜索及其导出。
