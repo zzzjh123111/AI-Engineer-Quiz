@@ -2,14 +2,15 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const state = { token: localStorage.getItem("keepstack_token"), user: null,
-  q: "", mode: "keyword", media: null, tag: null, sort: "newest", collection: null };
+  q: "", media: "", collection: "", include: new Set(), exclude: new Set(), sort: "newest", page: 0 };
+const PAGE_SIZE = 12;
 
 // ---------- API helper ----------
 async function api(path, opts = {}) {
   const headers = opts.headers || {};
   if (state.token) headers["Authorization"] = "Bearer " + state.token;
   if (opts.json) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
-  const res = await fetch(path, { ...opts, headers });
+  const res = await fetch(path, { ...opts, method: opts.method || (opts.json ? "POST" : "GET"), headers });
   if (res.status === 401) { logout(); throw new Error("unauthorised"); }
   if (!res.ok) { const t = await res.text(); throw new Error(t || res.statusText); }
   return res.headers.get("content-type")?.includes("json") ? res.json() : res;
@@ -40,6 +41,7 @@ function enterApp() {
   $("#user-label").textContent = `${state.user.username} (${state.user.role})`;
   const isAdmin = state.user.role === "admin";
   $$(".admin-only").forEach(el => el.classList.toggle("hidden", !isAdmin));
+  loadFilterOptions();
   loadLibrary();
 }
 
@@ -57,27 +59,147 @@ $$(".nav-item").forEach(btn => btn.addEventListener("click", () => {
 }));
 
 // ---------- library / search ----------
-let searchTimer;
-$("#search").addEventListener("input", (e) => { state.q = e.target.value; clearTimeout(searchTimer); searchTimer = setTimeout(loadLibrary, 250); });
-$("#search-mode").addEventListener("change", (e) => { state.mode = e.target.value; loadLibrary(); });
-$("#sort").addEventListener("change", (e) => { state.sort = e.target.value; loadLibrary(); });
-$("#active-filter").addEventListener("click", () => { state.media = null; state.tag = null; state.collection = null; loadLibrary(); });
-
-async function loadLibrary() {
-  const p = new URLSearchParams({ q: state.q, sort: state.sort, mode: state.mode, limit: "120" });
+function filterParams() {
+  const p = new URLSearchParams({ q: state.q, sort: state.sort });
   if (state.media) p.set("media_type", state.media);
-  if (state.tag) p.set("tag", state.tag);
   if (state.collection) p.set("collection_id", state.collection);
-  const data = await api("/api/assets?" + p.toString());
-  renderFacets(data.facets);
-  renderGrid(data.items, data.total);
-  const filt = state.media || (state.tag ? "#" + state.tag : null) || (state.collection ? "collection" : null);
-  $("#active-filter").classList.toggle("hidden", !filt);
-  if (filt) $("#active-filter").textContent = filt;
+  for (const tag of state.include) p.append("include_tag", tag);
+  for (const tag of state.exclude) p.append("exclude_tag", tag);
+  return p;
 }
 
+let optionRequest = 0;
+async function loadFilterOptions() {
+  const request = ++optionRequest;
+  try {
+    const [{ collections }, { tags }] = await Promise.all([api("/api/collections"), api("/api/tags")]);
+    if (request !== optionRequest) return;
+    $("#collection-filter").replaceChildren(new Option("All collections", ""),
+      ...collections.map(c => new Option(c.name, String(c.id))));
+    $("#collection-filter").value = state.collection;
+    $("#tag-options").replaceChildren(...tags.map(t => new Option(t.name, t.name)));
+    $("#options-error").classList.add("hidden");
+  } catch {
+    if (request === optionRequest) $("#options-error").classList.remove("hidden");
+  }
+}
+
+function filtersChanged() {
+  state.page = 0;
+  loadLibrary();
+}
+
+$("#search").addEventListener("input", e => {
+  state.q = e.target.value;
+  state.page = 0;
+  if ($("#view-library").classList.contains("hidden")) $('.nav-item[data-view="library"]').click();
+  else loadLibrary();
+});
+for (const [selector, key] of [["#sort", "sort"], ["#collection-filter", "collection"], ["#media-filter", "media"]]) {
+  $(selector).addEventListener("change", e => {
+    state[key] = e.target.value;
+    filtersChanged();
+  });
+}
+
+function renderSelectedTags(kind) {
+  const row = $("#" + kind + "-tags");
+  row.replaceChildren();
+  for (const tag of state[kind]) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.textContent = tag;
+    chip.setAttribute("aria-label", "Remove " + tag + " from " + kind + " filter");
+    chip.addEventListener("click", () => {
+      state[kind].delete(tag);
+      renderSelectedTags(kind);
+      filtersChanged();
+    });
+    row.append(chip);
+  }
+}
+for (const kind of ["include", "exclude"]) {
+  $("#" + kind + "-tag-form").addEventListener("submit", e => {
+    e.preventDefault();
+    const input = $("#" + kind + "-tag");
+    const tag = input.value.trim().toLowerCase();
+    if (!tag) return;
+    input.value = "";
+    if (state[kind].has(tag)) return;
+    state[kind].add(tag);
+    renderSelectedTags(kind);
+    filtersChanged();
+  });
+}
+$("#clear-filters").addEventListener("click", () => {
+  state.q = $("#search").value = "";
+  state.media = $("#media-filter").value = "";
+  state.collection = $("#collection-filter").value = "";
+  for (const kind of ["include", "exclude"]) {
+    state[kind].clear();
+    $("#" + kind + "-tag").value = "";
+    renderSelectedTags(kind);
+  }
+  filtersChanged();
+});
+$("#prev-page").addEventListener("click", () => { state.page--; loadLibrary(); });
+$("#next-page").addEventListener("click", () => { state.page++; loadLibrary(); });
+$("#retry-library").addEventListener("click", loadLibrary);
+$("#retry-options").addEventListener("click", loadFilterOptions);
+
+let libraryRequest;
+async function loadLibrary() {
+  libraryRequest?.abort();
+  const request = new AbortController();
+  libraryRequest = request;
+  const p = filterParams();
+  p.set("limit", PAGE_SIZE);
+  p.set("offset", state.page * PAGE_SIZE);
+  $("#prev-page").disabled = $("#next-page").disabled = $("#export-csv").disabled = true;
+  $("#page-info").textContent = "";
+  $("#result-title").textContent = "Loading assets…";
+  $("#grid").replaceChildren();
+  $("#empty").classList.add("hidden");
+  $("#library-error").classList.add("hidden");
+  try {
+    const data = await api("/api/assets?" + p, { signal: request.signal });
+    if (request.signal.aborted) return;
+    const pages = Math.ceil(data.total / PAGE_SIZE);
+    if (state.page > Math.max(0, pages - 1)) {
+      state.page = Math.max(0, pages - 1);
+      return loadLibrary();
+    }
+    renderGrid(data.items, data.total);
+    if (pages) $("#page-info").textContent = `Page ${state.page + 1} of ${pages}`;
+    $("#prev-page").disabled = state.page === 0;
+    $("#next-page").disabled = state.page + 1 >= pages;
+    $("#export-csv").disabled = false;
+  } catch {
+    if (request.signal.aborted) return;
+    $("#result-title").textContent = "Library";
+    $("#library-error").classList.remove("hidden");
+  }
+}
+
+$("#export-csv").addEventListener("click", async () => {
+  try {
+    const response = await api("/api/assets/export.csv?" + filterParams());
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "keepstack-assets.csv";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch {
+    toast("CSV download failed. Please try again.", "err");
+  }
+});
+
 function renderGrid(items, total) {
-  $("#result-title").textContent = state.q ? `Results (${total})` : `Library (${total})`;
+  $("#result-title").textContent = `Library · ${total} match${total === 1 ? "" : "es"}`;
   $("#empty").classList.toggle("hidden", items.length > 0);
   $("#grid").innerHTML = items.map(a => `
     <div class="card" data-uuid="${a.uuid}">
@@ -88,15 +210,6 @@ function renderGrid(items, total) {
       </div>
     </div>`).join("");
   $$("#grid .card").forEach(c => c.addEventListener("click", () => openAsset(c.dataset.uuid)));
-}
-
-function renderFacets(facets) {
-  $("#facet-media").innerHTML = (facets.media_types || []).map(m =>
-    `<li class="${state.media===m.value?'active':''}" data-media="${m.value}"><span>${m.value}</span><span class="count">${m.count}</span></li>`).join("");
-  $("#facet-tags").innerHTML = (facets.tags || []).slice(0, 18).map(t =>
-    `<li class="${state.tag===t.value?'active':''}" data-tag="${esc(t.value)}"><span>${esc(t.value)}</span><span class="count">${t.count}</span></li>`).join("");
-  $$("#facet-media li").forEach(li => li.addEventListener("click", () => { state.media = state.media===li.dataset.media?null:li.dataset.media; loadLibrary(); }));
-  $$("#facet-tags li").forEach(li => li.addEventListener("click", () => { state.tag = state.tag===li.dataset.tag?null:li.dataset.tag; loadLibrary(); }));
 }
 
 // ---------- asset detail drawer ----------
@@ -173,12 +286,12 @@ async function openAsset(uuid) {
     $("#tag-add")?.addEventListener("keydown", async (e) => {
       if (e.key === "Enter" && e.target.value.trim()) {
         await api("/api/assets/"+uuid+"/tags", { json: { name: e.target.value.trim() } });
-        openAsset(uuid);
+        openAsset(uuid); loadLibrary(); loadFilterOptions();
       }
     });
     $$("#tag-row .rm").forEach(rm => rm.addEventListener("click", async () => {
       await api("/api/assets/"+uuid+"/tags/"+encodeURIComponent(rm.dataset.tag), { method: "DELETE" });
-      openAsset(uuid);
+      openAsset(uuid); loadLibrary(); loadFilterOptions();
     }));
     $("#d-share")?.addEventListener("click", async () => {
       const r = await api("/api/shares", { json: { target_type: "asset", target_id: a.id, permission: "download" } });
@@ -196,8 +309,14 @@ async function openAsset(uuid) {
 // ---------- upload ----------
 const uploadModal = $("#upload-modal");
 $("#btn-upload").addEventListener("click", () => { uploadModal.classList.remove("hidden"); document.body.classList.add("modal-open"); });
-$("#upload-cancel").addEventListener("click", () => { uploadModal.classList.add("hidden"); document.body.classList.remove("modal-open"); loadLibrary(); });
-$(".modal-backdrop").addEventListener("click", () => { uploadModal.classList.add("hidden"); document.body.classList.remove("modal-open"); });
+function closeUpload() {
+  uploadModal.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+  loadLibrary();
+  loadFilterOptions();
+}
+$("#upload-cancel").addEventListener("click", closeUpload);
+$(".modal-backdrop").addEventListener("click", closeUpload);
 const dz = $("#dropzone"), fileInput = $("#file-input");
 dz.addEventListener("click", () => fileInput.click());
 dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("drag"); });
@@ -228,16 +347,15 @@ async function loadCollections() {
     `<div class="collection-card" data-id="${c.id}"><span class="n">${esc(c.name)}</span><span class="muted">${c.asset_count} assets</span><span class="muted">${esc(c.description||"")}</span></div>`).join("")
     || '<p class="muted">No collections yet.</p>';
   $$("#collection-list .collection-card").forEach(card => card.addEventListener("click", () => {
-    state.collection = card.dataset.id; state.media = null; state.tag = null;
-    $$(".nav-item").forEach(b => b.classList.remove("active"));
-    $('.nav-item[data-view="library"]').classList.add("active");
-    $$(".view").forEach(v => v.classList.add("hidden")); $("#view-library").classList.remove("hidden");
-    loadLibrary();
+    state.collection = $("#collection-filter").value = card.dataset.id;
+    state.page = 0;
+    $('.nav-item[data-view="library"]').click();
+    loadFilterOptions();
   }));
 }
 $("#btn-new-collection").addEventListener("click", async () => {
   const name = prompt("Collection name"); if (!name) return;
-  await api("/api/collections", { json: { name } }); loadCollections();
+  await api("/api/collections", { json: { name } }); loadCollections(); loadFilterOptions();
 });
 
 // ---------- dashboard ----------

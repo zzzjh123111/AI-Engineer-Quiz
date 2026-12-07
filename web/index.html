@@ -30,11 +30,7 @@
         <strong>Keepstack</strong>
       </div>
       <div class="search-box">
-        <input id="search" placeholder="Search assets, tags, metadata...">
-        <select id="search-mode" title="Search mode">
-          <option value="keyword">Keyword</option>
-          <option value="semantic">Semantic</option>
-        </select>
+        <input id="search" type="search" aria-label="Search assets by keyword" placeholder="Search assets, tags, metadata...">
       </div>
       <div class="topbar-right">
         <button id="btn-upload" class="btn btn-primary">Upload</button>
@@ -55,34 +51,53 @@
           <button class="nav-item admin-only" data-view="audit">Audit log</button>
         </nav>
 
-        <div id="facets" class="facets">
-          <div class="facet-group">
-            <h4>Media type</h4>
-            <ul id="facet-media"></ul>
-          </div>
-          <div class="facet-group">
-            <h4>Top tags</h4>
-            <ul id="facet-tags"></ul>
-          </div>
-        </div>
       </aside>
 
       <main class="content">
         <div id="view-library" class="view">
           <div class="view-head">
-            <h2 id="result-title">Library</h2>
+            <h2 id="result-title" aria-live="polite">Library</h2>
             <div class="view-controls">
-              <span id="active-filter" class="chip hidden"></span>
-              <select id="sort">
-                <option value="newest">Newest</option>
-                <option value="oldest">Oldest</option>
+              <select id="sort" aria-label="Sort assets">
+                <option value="newest">Created · newest first</option>
+                <option value="oldest">Created · oldest first</option>
                 <option value="name">Name</option>
                 <option value="largest">Largest</option>
               </select>
+              <button class="btn btn-primary" id="export-csv" disabled>Export all matches (CSV)</button>
             </div>
           </div>
+          <section class="library-filters" aria-label="Filter assets">
+            <label>Collection<select id="collection-filter"><option value="">All collections</option></select></label>
+            <label>Media type<select id="media-filter">
+              <option value="">All types</option><option value="image">Image</option>
+              <option value="video">Video</option><option value="audio">Audio</option>
+              <option value="document">Document</option><option value="other">Other</option>
+            </select></label>
+            <form class="tag-filter" id="include-tag-form">
+              <label for="include-tag">Include all tags</label>
+              <div class="tag-input"><input id="include-tag" list="tag-options" placeholder="Tag name" autocomplete="off">
+                <button class="btn" aria-label="Add included tag">Add</button></div>
+              <div class="selected-tags" id="include-tags"></div>
+            </form>
+            <form class="tag-filter" id="exclude-tag-form">
+              <label for="exclude-tag">Exclude any tags</label>
+              <div class="tag-input"><input id="exclude-tag" list="tag-options" placeholder="Tag name" autocomplete="off">
+                <button class="btn" aria-label="Add excluded tag">Add</button></div>
+              <div class="selected-tags" id="exclude-tags"></div>
+            </form>
+            <datalist id="tag-options"></datalist>
+            <button class="btn btn-ghost" id="clear-filters">Clear filters</button>
+          </section>
+          <div id="options-error" class="error hidden" role="status">Filter options could not be loaded. <button id="retry-options" class="btn">Retry</button></div>
+          <div id="library-error" class="error hidden" role="status">Unable to load assets. <button id="retry-library" class="btn">Retry</button></div>
           <div id="grid" class="grid"></div>
-          <div id="empty" class="empty hidden">No assets yet. Click Upload to get started.</div>
+          <div id="empty" class="empty hidden">No matching assets.</div>
+          <nav class="pagination" aria-label="Asset pages">
+            <button id="prev-page" class="btn" disabled>Previous</button>
+            <span id="page-info" aria-live="polite"></span>
+            <button id="next-page" class="btn" disabled>Next</button>
+          </nav>
         </div>
 
         <div id="view-collections" class="view hidden">
@@ -145,7 +160,7 @@
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="/app.js"></script>
 </body>
